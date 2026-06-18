@@ -1,0 +1,46 @@
+{
+  "server": {
+    "port": 3000,
+    "host": "0.0.0.0"
+  },
+  "target": {
+    "host": "localhost",
+    "port": 8080,
+    "protocol": "http"
+  },
+  "cache": {
+    "maxSize": 1000,
+    "defaultTTL": 300,
+    "checkPeriod": 60
+  },
+  "rules": [
+    {
+      "pattern": "^/api/users/.*",
+      "method": "GET",
+      "ttl": 300,
+      "keyStrategy": "url",
+      "tags": ["users", "api"]
+    },
+    {
+      "pattern": "^/api/products/.*",
+      "method": "GET",
+      "ttl": 600,
+      "keyStrategy": "url",
+      "tags": ["products", "api"]
+    },
+    {
+      "pattern": "^/static/.*",
+      "method": "GET",
+      "ttl": 3600,
+      "keyStrategy": "url",
+      "tags": ["static"]
+    }
+  ],
+  "warmup": {
+    "enabled": true,
+    "urls": [
+      "/api/users/list",
+      "/api/products/hot"
+    ]
+  }
+}

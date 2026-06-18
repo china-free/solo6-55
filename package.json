@@ -1,0 +1,25 @@
+{
+  "name": "backend-cache-service",
+  "version": "1.0.0",
+  "description": "Node.js 内存缓存服务，支持 URL 路径匹配、TTL、缓存预热、主动刷新和缓存统计",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch src/index.js",
+    "example": "node examples/basic-usage.js"
+  },
+  "keywords": [
+    "cache",
+    "nodejs",
+    "memory-cache",
+    "proxy",
+    "middleware"
+  ],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "express": "^4.18.2",
+    "http-proxy-middleware": "^2.0.6",
+    "config": "^3.3.9"
+  }
+}

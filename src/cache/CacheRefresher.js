@@ -1,0 +1,247 @@
+const http = require('http');
+const https = require('https');
+
+class CacheRefresher {
+  constructor(cache, ruleManager, options = {}) {
+    this.cache = cache;
+    this.ruleManager = ruleManager;
+    this.target = options.target || {};
+    this.timeout = options.timeout || 30000;
+    this._refreshingKeys = new Set();
+  }
+
+  async refreshByKey(key, force = false) {
+    if (this._refreshingKeys.has(key) && !force) {
+      return { key, status: 'already_refreshing' };
+    }
+
+    const entry = this.cache.peek(key);
+    if (!entry) {
+      return { key, status: 'not_found' };
+    }
+
+    this._refreshingKeys.add(key);
+
+    try {
+      const url = this._extractUrlFromKey(key);
+      if (!url) {
+        return { key, status: 'invalid_key' };
+      }
+
+      const req = this._createFakeRequest(url);
+      const rule = this.ruleManager.matchRule(req);
+
+      if (!rule) {
+        return { key, status: 'no_matching_rule' };
+      }
+
+      const response = await this._fetchFromTarget(url);
+
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        const cacheValue = {
+          statusCode: response.statusCode,
+          headers: response.headers,
+          body: response.body
+        };
+
+        this.cache.set(key, cacheValue, rule.ttl, entry.metadata.tags);
+
+        return {
+          key,
+          status: 'refreshed',
+          statusCode: response.statusCode,
+          expiresAt: Date.now() + rule.ttl * 1000
+        };
+      } else {
+        return {
+          key,
+          status: 'upstream_error',
+          statusCode: response.statusCode
+        };
+      }
+    } catch (error) {
+      return {
+        key,
+        status: 'error',
+        error: error.message
+      };
+    } finally {
+      this._refreshingKeys.delete(key);
+    }
+  }
+
+  async refreshByPattern(pattern) {
+    const keys = this.cache.getKeys(pattern);
+    const results = [];
+
+    for (const key of keys) {
+      const result = await this.refreshByKey(key);
+      results.push(result);
+    }
+
+    return {
+      total: results.length,
+      refreshed: results.filter(r => r.status === 'refreshed').length,
+      failed: results.filter(r => r.status !== 'refreshed').length,
+      results
+    };
+  }
+
+  async refreshByTag(tag) {
+    const entries = this.cache.getEntries();
+    const matchingKeys = entries
+      .filter(entry => entry.metadata.tags.includes(tag))
+      .map(entry => entry.key);
+
+    const results = [];
+    for (const key of matchingKeys) {
+      const result = await this.refreshByKey(key);
+      results.push(result);
+    }
+
+    return {
+      total: results.length,
+      refreshed: results.filter(r => r.status === 'refreshed').length,
+      failed: results.filter(r => r.status !== 'refreshed').length,
+      results
+    };
+  }
+
+  async refreshByTags(tags) {
+    const entries = this.cache.getEntries();
+    const matchingKeys = entries
+      .filter(entry => entry.metadata.tags.some(tag => tags.includes(tag)))
+      .map(entry => entry.key);
+
+    const results = [];
+    for (const key of matchingKeys) {
+      const result = await this.refreshByKey(key);
+      results.push(result);
+    }
+
+    return {
+      total: results.length,
+      refreshed: results.filter(r => r.status === 'refreshed').length,
+      failed: results.filter(r => r.status !== 'refreshed').length,
+      results
+    };
+  }
+
+  async refreshByUrl(url) {
+    const req = this._createFakeRequest(url);
+    const rule = this.ruleManager.matchRule(req);
+
+    if (!rule) {
+      return { url, status: 'no_matching_rule' };
+    }
+
+    const key = this.ruleManager.generateCacheKey(rule, req);
+    return this.refreshByKey(key);
+  }
+
+  async refreshAll() {
+    const keys = this.cache.getKeys();
+    const results = [];
+
+    for (const key of keys) {
+      const result = await this.refreshByKey(key);
+      results.push(result);
+    }
+
+    return {
+      total: results.length,
+      refreshed: results.filter(r => r.status === 'refreshed').length,
+      failed: results.filter(r => r.status !== 'refreshed').length,
+      results
+    };
+  }
+
+  async backgroundRefresh(key) {
+    setImmediate(() => {
+      this.refreshByKey(key).catch(err => {
+        console.error('Background refresh error:', err);
+      });
+    });
+
+    return { key, status: 'queued' };
+  }
+
+  isRefreshing(key) {
+    if (key) {
+      return this._refreshingKeys.has(key);
+    }
+    return this._refreshingKeys.size > 0;
+  }
+
+  _fetchFromTarget(url) {
+    return new Promise((resolve, reject) => {
+      const protocol = this.target.protocol === 'https' ? https : http;
+      const options = {
+        hostname: this.target.host || 'localhost',
+        port: this.target.port || 80,
+        path: url,
+        method: 'GET',
+        timeout: this.timeout,
+        headers: {
+          'X-Cache-Refresh': 'true'
+        }
+      };
+
+      const req = protocol.request(options, (res) => {
+        const chunks = [];
+
+        res.on('data', (chunk) => {
+          chunks.push(chunk);
+        });
+
+        res.on('end', () => {
+          const body = Buffer.concat(chunks);
+          const contentType = res.headers['content-type'] || '';
+
+          let parsedBody = body;
+          if (contentType.includes('application/json')) {
+            try {
+              parsedBody = JSON.parse(body.toString('utf8'));
+            } catch (e) {
+              parsedBody = body.toString('utf8');
+            }
+          } else if (contentType.includes('text/')) {
+            parsedBody = body.toString('utf8');
+          }
+
+          resolve({
+            statusCode: res.statusCode,
+            headers: res.headers,
+            body: parsedBody,
+            rawBody: body
+          });
+        });
+      });
+
+      req.on('timeout', () => {
+        req.destroy();
+        reject(new Error('Request timeout'));
+      });
+
+      req.on('error', reject);
+      req.end();
+    });
+  }
+
+  _createFakeRequest(url) {
+    return {
+      method: 'GET',
+      url: url,
+      originalUrl: url,
+      headers: {},
+      body: undefined
+    };
+  }
+
+  _extractUrlFromKey(key) {
+    const match = key.match(/^GET:(.+)$/);
+    return match ? match[1] : null;
+  }
+}
+
+module.exports = CacheRefresher;
