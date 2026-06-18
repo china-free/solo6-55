@@ -100,7 +100,24 @@ function createCacheRoutes(cache, ruleManager, cacheWarmer, cacheRefresher) {
     const count = cache.deleteByPattern(pattern);
     res.json({
       success: true,
-      message: `Deleted ${count} cache entries matching pattern "${pattern}"`
+      message: `Deleted ${count} cache entries matching key pattern "${pattern}"`
+    });
+  });
+
+  router.delete('/path-pattern', (req, res) => {
+    const { pattern } = req.body;
+
+    if (!pattern) {
+      return res.status(400).json({
+        success: false,
+        message: 'Path pattern is required'
+      });
+    }
+
+    const count = cache.deleteByPathPattern(pattern);
+    res.json({
+      success: true,
+      message: `Deleted ${count} cache entries matching URL path pattern "${pattern}"`
     });
   });
 
@@ -259,7 +276,7 @@ function createCacheRoutes(cache, ruleManager, cacheWarmer, cacheRefresher) {
   });
 
   router.post('/warmup/tags', async (req, res) => {
-    const { tags } = req.body;
+    const { tags, urls } = req.body;
 
     if (!tags || !Array.isArray(tags)) {
       return res.status(400).json({
@@ -269,7 +286,7 @@ function createCacheRoutes(cache, ruleManager, cacheWarmer, cacheRefresher) {
     }
 
     try {
-      const result = await cacheWarmer.warmupByTags(tags);
+      const result = await cacheWarmer.warmupByTags(tags, urls || []);
       res.json({
         success: true,
         data: result
@@ -284,7 +301,7 @@ function createCacheRoutes(cache, ruleManager, cacheWarmer, cacheRefresher) {
   });
 
   router.post('/warmup/pattern', async (req, res) => {
-    const { pattern } = req.body;
+    const { pattern, urls } = req.body;
 
     if (!pattern) {
       return res.status(400).json({
@@ -294,7 +311,7 @@ function createCacheRoutes(cache, ruleManager, cacheWarmer, cacheRefresher) {
     }
 
     try {
-      const result = await cacheWarmer.warmupByPattern(pattern);
+      const result = await cacheWarmer.warmupByPattern(pattern, urls || []);
       res.json({
         success: true,
         data: result
@@ -303,6 +320,31 @@ function createCacheRoutes(cache, ruleManager, cacheWarmer, cacheRefresher) {
       res.status(500).json({
         success: false,
         message: 'Warmup by pattern failed',
+        error: error.message
+      });
+    }
+  });
+
+  router.post('/warmup/path-pattern', async (req, res) => {
+    const { pattern, urls } = req.body;
+
+    if (!pattern) {
+      return res.status(400).json({
+        success: false,
+        message: 'Path pattern is required'
+      });
+    }
+
+    try {
+      const result = await cacheWarmer.warmupByPathPattern(pattern, urls || []);
+      res.json({
+        success: true,
+        data: result
+      });
+    } catch (error) {
+      res.status(500).json({
+        success: false,
+        message: 'Warmup by path pattern failed',
         error: error.message
       });
     }
@@ -467,12 +509,38 @@ function createCacheRoutes(cache, ruleManager, cacheWarmer, cacheRefresher) {
       const result = await cacheRefresher.refreshByPattern(pattern);
       res.json({
         success: true,
-        data: result
+        data: result,
+        note: 'This matches against cache keys. Use /refresh/path-pattern to match against URL paths.'
       });
     } catch (error) {
       res.status(500).json({
         success: false,
         message: 'Refresh by pattern failed',
+        error: error.message
+      });
+    }
+  });
+
+  router.post('/refresh/path-pattern', async (req, res) => {
+    const { pattern } = req.body;
+
+    if (!pattern) {
+      return res.status(400).json({
+        success: false,
+        message: 'Path pattern is required'
+      });
+    }
+
+    try {
+      const result = await cacheRefresher.refreshByPathPattern(pattern);
+      res.json({
+        success: true,
+        data: result
+      });
+    } catch (error) {
+      res.status(500).json({
+        success: false,
+        message: 'Refresh by path pattern failed',
         error: error.message
       });
     }

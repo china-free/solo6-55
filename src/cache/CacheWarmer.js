@@ -44,24 +44,46 @@ class CacheWarmer {
     }
   }
 
-  async warmupByTags(tags) {
-    const entries = this.cache.getEntries();
-    const matchingEntries = entries.filter(entry =>
-      entry.metadata.tags.some(tag => tags.includes(tag))
-    );
+  async warmupByTags(tags, additionalUrls = []) {
+    const rules = this.ruleManager.getRules();
+    const urls = new Set();
+
+    rules.forEach(rule => {
+      if (rule.enabled && rule.tags.some(tag => tags.includes(tag))) {
+        const rulePattern = new RegExp(rule.pattern);
+        const matchingKeys = this.cache.getKeys();
+        matchingKeys.forEach(key => {
+          const url = this._extractUrlFromKey(key);
+          if (url) {
+            if (rulePattern.test(url)) {
+              urls.add(url);
+            }
+          }
+        });
+      }
+    });
+
+    const cacheEntries = this.cache.getEntries();
+    cacheEntries.forEach(entry => {
+      if (entry.metadata.tags.some(tag => tags.includes(tag))) {
+        const url = this._extractUrlFromKey(entry.key);
+        if (url) {
+          urls.add(url);
+        }
+      }
+    });
+
+    additionalUrls.forEach(url => urls.add(url));
 
     const results = [];
-    for (const entry of matchingEntries) {
-      const key = entry.key;
-      const url = this._extractUrlFromKey(key);
-      if (url) {
-        const result = await this._warmupUrl(url);
-        results.push(result);
-      }
+    for (const url of urls) {
+      const result = await this._warmupUrl(url);
+      results.push(result);
     }
 
     return {
       status: 'completed',
+      tags,
       total: results.length,
       success: results.filter(r => r.success).length,
       failed: results.filter(r => !r.success).length,
@@ -69,20 +91,99 @@ class CacheWarmer {
     };
   }
 
-  async warmupByPattern(pattern) {
-    const keys = this.cache.getKeys(pattern);
-    const results = [];
+  async warmupByPattern(pattern, additionalUrls = []) {
+    const rules = this.ruleManager.getRules();
+    const urlPattern = new RegExp(pattern);
+    const urls = new Set();
 
-    for (const key of keys) {
-      const url = this._extractUrlFromKey(key);
-      if (url) {
-        const result = await this._warmupUrl(url);
-        results.push(result);
+    rules.forEach(rule => {
+      if (rule.enabled) {
+        const rulePattern = new RegExp(rule.pattern);
+        if (urlPattern.test(rule.pattern) || rulePattern.test(pattern)) {
+          const cacheKeys = this.cache.getKeys();
+          cacheKeys.forEach(key => {
+            const url = this._extractUrlFromKey(key);
+            if (url && urlPattern.test(url)) {
+              urls.add(url);
+            }
+          });
+        }
       }
+    });
+
+    const cacheKeys = this.cache.getKeys();
+    cacheKeys.forEach(key => {
+      const url = this._extractUrlFromKey(key);
+      if (url && urlPattern.test(url)) {
+        urls.add(url);
+      }
+    });
+
+    additionalUrls.forEach(url => {
+      if (urlPattern.test(url)) {
+        urls.add(url);
+      }
+    });
+
+    const results = [];
+    for (const url of urls) {
+      const result = await this._warmupUrl(url);
+      results.push(result);
     }
 
     return {
       status: 'completed',
+      pattern,
+      total: results.length,
+      success: results.filter(r => r.success).length,
+      failed: results.filter(r => !r.success).length,
+      results
+    };
+  }
+
+  async warmupByPathPattern(pathPattern, additionalUrls = []) {
+    const rules = this.ruleManager.getRules();
+    const urlPattern = new RegExp(pathPattern);
+    const urls = new Set();
+
+    rules.forEach(rule => {
+      if (rule.enabled) {
+        const rulePattern = new RegExp(rule.pattern);
+        if (rulePattern.test(pathPattern) || urlPattern.test(rule.pattern)) {
+          const matchingKeys = this.cache.getKeys();
+          matchingKeys.forEach(key => {
+            const url = this._extractUrlFromKey(key);
+            if (url && urlPattern.test(url)) {
+              urls.add(url);
+            }
+          });
+        }
+      }
+    });
+
+    const allKeys = this.cache.getKeys();
+    allKeys.forEach(key => {
+      const url = this._extractUrlFromKey(key);
+      if (url && urlPattern.test(url)) {
+        urls.add(url);
+      }
+    });
+
+    additionalUrls.forEach(url => {
+      if (urlPattern.test(url)) {
+        urls.add(url);
+      }
+    });
+
+    const results = [];
+    for (const url of urls) {
+      const result = await this._warmupUrl(url);
+      results.push(result);
+    }
+
+    return {
+      status: 'completed',
+      pattern: pathPattern,
       total: results.length,
       success: results.filter(r => r.success).length,
       failed: results.filter(r => !r.success).length,

@@ -16,18 +16,15 @@ class CacheRefresher {
     }
 
     const entry = this.cache.peek(key);
-    if (!entry) {
-      return { key, status: 'not_found' };
+    const url = this._extractUrlFromKey(key);
+
+    if (!url) {
+      return { key, status: 'invalid_key' };
     }
 
     this._refreshingKeys.add(key);
 
     try {
-      const url = this._extractUrlFromKey(key);
-      if (!url) {
-        return { key, status: 'invalid_key' };
-      }
-
       const req = this._createFakeRequest(url);
       const rule = this.ruleManager.matchRule(req);
 
@@ -44,13 +41,15 @@ class CacheRefresher {
           body: response.body
         };
 
-        this.cache.set(key, cacheValue, rule.ttl, entry.metadata.tags);
+        const tags = entry ? entry.metadata.tags : rule.tags;
+        this.cache.set(key, cacheValue, rule.ttl, tags);
 
         return {
           key,
-          status: 'refreshed',
+          status: entry ? 'refreshed' : 'created',
           statusCode: response.statusCode,
-          expiresAt: Date.now() + rule.ttl * 1000
+          expiresAt: Date.now() + rule.ttl * 1000,
+          tags
         };
       } else {
         return {
@@ -127,7 +126,7 @@ class CacheRefresher {
     };
   }
 
-  async refreshByUrl(url) {
+  async refreshByUrl(url, force = false) {
     const req = this._createFakeRequest(url);
     const rule = this.ruleManager.matchRule(req);
 
@@ -136,7 +135,96 @@ class CacheRefresher {
     }
 
     const key = this.ruleManager.generateCacheKey(rule, req);
-    return this.refreshByKey(key);
+
+    if (this._refreshingKeys.has(key) && !force) {
+      return { key, url, status: 'already_refreshing' };
+    }
+
+    const entry = this.cache.peek(key);
+    this._refreshingKeys.add(key);
+
+    try {
+      const response = await this._fetchFromTarget(url);
+
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        const cacheValue = {
+          statusCode: response.statusCode,
+          headers: response.headers,
+          body: response.body
+        };
+
+        const tags = entry ? entry.metadata.tags : rule.tags;
+        this.cache.set(key, cacheValue, rule.ttl, tags);
+
+        return {
+          key,
+          url,
+          status: entry ? 'refreshed' : 'created',
+          statusCode: response.statusCode,
+          expiresAt: Date.now() + rule.ttl * 1000,
+          tags
+        };
+      } else {
+        return {
+          key,
+          url,
+          status: 'upstream_error',
+          statusCode: response.statusCode
+        };
+      }
+    } catch (error) {
+      return {
+        key,
+        url,
+        status: 'error',
+        error: error.message
+      };
+    } finally {
+      this._refreshingKeys.delete(key);
+    }
+  }
+
+  async refreshByPathPattern(pathPattern) {
+    const rules = this.ruleManager.getRules();
+    const pattern = new RegExp(pathPattern);
+
+    const urls = [];
+    rules.forEach(rule => {
+      if (rule.enabled) {
+        const rulePattern = new RegExp(rule.pattern);
+        if (rulePattern.test(pathPattern) || pattern.test(rule.pattern)) {
+          const cacheKeys = this.cache.getKeys();
+          cacheKeys.forEach(key => {
+            const url = this._extractUrlFromKey(key);
+            if (url && pattern.test(url)) {
+              if (!urls.includes(url)) {
+                urls.push(url);
+              }
+            }
+          });
+        }
+      }
+    });
+
+    const existingUrls = this.cache.getKeys()
+      .map(key => this._extractUrlFromKey(key))
+      .filter(url => url && pattern.test(url) && !urls.includes(url));
+    urls.push(...existingUrls);
+
+    const results = [];
+    for (const url of urls) {
+      const result = await this.refreshByUrl(url);
+      results.push(result);
+    }
+
+    return {
+      pattern: pathPattern,
+      total: results.length,
+      refreshed: results.filter(r => r.status === 'refreshed').length,
+      created: results.filter(r => r.status === 'created').length,
+      failed: results.filter(r => r.status !== 'refreshed' && r.status !== 'created').length,
+      results
+    };
   }
 
   async refreshAll() {

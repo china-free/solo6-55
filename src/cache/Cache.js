@@ -130,7 +130,7 @@ class Cache {
 
   has(key) {
     const entry = this._cache.get(key);
-    return entry && !entry.isExpired();
+    return !!(entry && !entry.isExpired());
   }
 
   delete(key) {
@@ -157,6 +157,26 @@ class Cache {
 
     keys.forEach(key => this.delete(key));
     return keys.length;
+  }
+
+  deleteByPathPattern(pathPattern) {
+    const regex = new RegExp(pathPattern);
+    const keys = [];
+
+    for (const key of this._cache.keys()) {
+      const url = this._extractUrlFromKey(key);
+      if (url && regex.test(url)) {
+        keys.push(key);
+      }
+    }
+
+    keys.forEach(key => this.delete(key));
+    return keys.length;
+  }
+
+  _extractUrlFromKey(key) {
+    const match = key.match(/^[A-Z]+:(.+)$/);
+    return match ? match[1] : null;
   }
 
   deleteByTag(tag) {
