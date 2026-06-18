@@ -61,6 +61,38 @@ function createCacheRoutes(cache, ruleManager, cacheWarmer, cacheRefresher) {
     });
   });
 
+  router.get('/top-urls', (req, res) => {
+    const { limit = 20, pattern } = req.query;
+    const topUrls = cache.getTopUrls(parseInt(limit), pattern);
+    res.json({
+      success: true,
+      data: {
+        count: topUrls.length,
+        topUrls
+      }
+    });
+  });
+
+  router.get('/access-history', (req, res) => {
+    const { pattern, limit = 100 } = req.query;
+    const history = cache.getAccessHistory(pattern, parseInt(limit));
+    res.json({
+      success: true,
+      data: {
+        count: history.length,
+        history
+      }
+    });
+  });
+
+  router.delete('/access-history', (req, res) => {
+    const count = cache.clearAccessHistory();
+    res.json({
+      success: true,
+      message: `Cleared ${count} access history entries`
+    });
+  });
+
   router.delete('/clear', (req, res) => {
     const count = cache.clear();
     res.json({
@@ -275,6 +307,43 @@ function createCacheRoutes(cache, ruleManager, cacheWarmer, cacheRefresher) {
     }
   });
 
+  router.post('/warmup/top-urls', async (req, res) => {
+    const { limit = 50, pattern } = req.body;
+
+    try {
+      const result = await cacheWarmer.warmupTopUrls(parseInt(limit), pattern);
+      res.json({
+        success: true,
+        data: result
+      });
+    } catch (error) {
+      res.status(500).json({
+        success: false,
+        message: 'Top URLs warmup failed',
+        error: error.message
+      });
+    }
+  });
+
+  router.post('/warmup/rule/:index', async (req, res) => {
+    const { index } = req.params;
+    const { urls = [] } = req.body;
+
+    try {
+      const result = await cacheWarmer.warmupByRuleIndex(parseInt(index), urls);
+      res.json({
+        success: true,
+        data: result
+      });
+    } catch (error) {
+      res.status(500).json({
+        success: false,
+        message: 'Warmup by rule failed',
+        error: error.message
+      });
+    }
+  });
+
   router.post('/warmup/tags', async (req, res) => {
     const { tags, urls } = req.body;
 
@@ -345,6 +414,24 @@ function createCacheRoutes(cache, ruleManager, cacheWarmer, cacheRefresher) {
       res.status(500).json({
         success: false,
         message: 'Warmup by path pattern failed',
+        error: error.message
+      });
+    }
+  });
+
+  router.post('/warmup/all', async (req, res) => {
+    const { urls = [] } = req.body;
+
+    try {
+      const result = await cacheWarmer.warmupAll(urls);
+      res.json({
+        success: true,
+        data: result
+      });
+    } catch (error) {
+      res.status(500).json({
+        success: false,
+        message: 'Full warmup failed',
         error: error.message
       });
     }
@@ -426,7 +513,7 @@ function createCacheRoutes(cache, ruleManager, cacheWarmer, cacheRefresher) {
 
     res.json({
       success: true,
-      message: `Auto warmup started with interval ${cacheWarmer.autoWarmupInterval} seconds`
+      message: `Auto warmup started with interval ${cacheWarmer.autoWarmupInterval} seconds (warming top URLs)`
     });
   });
 
@@ -445,7 +532,8 @@ function createCacheRoutes(cache, ruleManager, cacheWarmer, cacheRefresher) {
         isWarming: cacheWarmer.isWarming(),
         autoWarmup: cacheWarmer.autoWarmup,
         autoWarmupInterval: cacheWarmer.autoWarmupInterval,
-        warmupUrls: cacheWarmer.getWarmupUrls()
+        warmupUrls: cacheWarmer.getWarmupUrls(),
+        topUrlWarmupLimit: cacheWarmer.topUrlWarmupLimit
       }
     });
   });
@@ -471,7 +559,7 @@ function createCacheRoutes(cache, ruleManager, cacheWarmer, cacheRefresher) {
   });
 
   router.post('/refresh/url', async (req, res) => {
-    const { url } = req.body;
+    const { url, force } = req.body;
 
     if (!url) {
       return res.status(400).json({
@@ -481,7 +569,7 @@ function createCacheRoutes(cache, ruleManager, cacheWarmer, cacheRefresher) {
     }
 
     try {
-      const result = await cacheRefresher.refreshByUrl(url);
+      const result = await cacheRefresher.refreshByUrl(url, force === true);
       res.json({
         success: true,
         data: result
@@ -495,8 +583,45 @@ function createCacheRoutes(cache, ruleManager, cacheWarmer, cacheRefresher) {
     }
   });
 
+  router.post('/refresh/rule/:index', async (req, res) => {
+    const { index } = req.params;
+    const { urls = [] } = req.body;
+
+    try {
+      const result = await cacheRefresher.refreshByRuleIndex(parseInt(index), urls);
+      res.json({
+        success: true,
+        data: result
+      });
+    } catch (error) {
+      res.status(500).json({
+        success: false,
+        message: 'Refresh by rule failed',
+        error: error.message
+      });
+    }
+  });
+
+  router.post('/refresh/top-urls', async (req, res) => {
+    const { limit = 50, pattern } = req.body;
+
+    try {
+      const result = await cacheRefresher.refreshTopUrls(parseInt(limit), pattern);
+      res.json({
+        success: true,
+        data: result
+      });
+    } catch (error) {
+      res.status(500).json({
+        success: false,
+        message: 'Top URLs refresh failed',
+        error: error.message
+      });
+    }
+  });
+
   router.post('/refresh/pattern', async (req, res) => {
-    const { pattern } = req.body;
+    const { pattern, urls } = req.body;
 
     if (!pattern) {
       return res.status(400).json({
@@ -506,11 +631,10 @@ function createCacheRoutes(cache, ruleManager, cacheWarmer, cacheRefresher) {
     }
 
     try {
-      const result = await cacheRefresher.refreshByPattern(pattern);
+      const result = await cacheRefresher.refreshByPattern(pattern, urls || []);
       res.json({
         success: true,
-        data: result,
-        note: 'This matches against cache keys. Use /refresh/path-pattern to match against URL paths.'
+        data: result
       });
     } catch (error) {
       res.status(500).json({
@@ -522,7 +646,7 @@ function createCacheRoutes(cache, ruleManager, cacheWarmer, cacheRefresher) {
   });
 
   router.post('/refresh/path-pattern', async (req, res) => {
-    const { pattern } = req.body;
+    const { pattern, urls } = req.body;
 
     if (!pattern) {
       return res.status(400).json({
@@ -532,7 +656,7 @@ function createCacheRoutes(cache, ruleManager, cacheWarmer, cacheRefresher) {
     }
 
     try {
-      const result = await cacheRefresher.refreshByPathPattern(pattern);
+      const result = await cacheRefresher.refreshByPathPattern(pattern, urls || []);
       res.json({
         success: true,
         data: result
@@ -590,8 +714,10 @@ function createCacheRoutes(cache, ruleManager, cacheWarmer, cacheRefresher) {
   });
 
   router.post('/refresh/all', async (req, res) => {
+    const { urls = [] } = req.body;
+
     try {
-      const result = await cacheRefresher.refreshAll();
+      const result = await cacheRefresher.refreshAll(urls);
       res.json({
         success: true,
         data: result
@@ -616,6 +742,24 @@ function createCacheRoutes(cache, ruleManager, cacheWarmer, cacheRefresher) {
     });
   });
 
+  router.post('/refresh/background-url', (req, res) => {
+    const { url } = req.body;
+
+    if (!url) {
+      return res.status(400).json({
+        success: false,
+        message: 'URL is required'
+      });
+    }
+
+    const result = cacheRefresher.backgroundRefreshByUrl(url);
+
+    res.json({
+      success: true,
+      data: result
+    });
+  });
+
   router.get('/refresh/status', (req, res) => {
     const { key } = req.query;
     const isRefreshing = key ?
@@ -626,7 +770,7 @@ function createCacheRoutes(cache, ruleManager, cacheWarmer, cacheRefresher) {
       success: true,
       data: {
         isRefreshing,
-        refreshingCount: cacheRefresher._refreshingKeys.size
+        refreshingCount: cacheRefresher.getRefreshingCount()
       }
     });
   });

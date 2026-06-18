@@ -41,9 +41,11 @@ class Cache {
     this.maxSize = options.maxSize || 1000;
     this.defaultTTL = options.defaultTTL || 300;
     this.checkPeriod = options.checkPeriod || 60;
+    this.historyMaxSize = options.historyMaxSize || 500;
 
     this._cache = new Map();
     this._tagIndex = new Map();
+    this._accessHistory = new Map();
     this._stats = {
       hits: 0,
       misses: 0,
@@ -76,6 +78,7 @@ class Cache {
     this._addToTagIndex(key, tags);
     this._stats.totalSize += entry.size;
     this._stats.sets++;
+    this._recordAccess(key, 'set');
 
     return entry;
   }
@@ -85,12 +88,14 @@ class Cache {
 
     if (!entry) {
       this._stats.misses++;
+      this._recordAccess(key, 'miss');
       return null;
     }
 
     if (entry.isExpired()) {
       this.delete(key);
       this._stats.misses++;
+      this._recordAccess(key, 'expired');
       return null;
     }
 
@@ -98,6 +103,7 @@ class Cache {
     this._stats.hits++;
     this._cache.delete(key);
     this._cache.set(key, entry);
+    this._recordAccess(key, 'hit');
 
     return {
       value: entry.value,
@@ -334,6 +340,80 @@ class Cache {
       this._cache.delete(firstKey);
       this._stats.evictions++;
     }
+  }
+
+  _recordAccess(key, type) {
+    const now = Date.now();
+    const historyEntry = this._accessHistory.get(key);
+
+    if (historyEntry) {
+      historyEntry.accessCount++;
+      historyEntry.lastAccessAt = now;
+      historyEntry.lastAccessType = type;
+      this._accessHistory.delete(key);
+      this._accessHistory.set(key, historyEntry);
+    } else {
+      if (this._accessHistory.size >= this.historyMaxSize) {
+        const firstKey = this._accessHistory.keys().next().value;
+        this._accessHistory.delete(firstKey);
+      }
+      this._accessHistory.set(key, {
+        key,
+        accessCount: 1,
+        firstAccessAt: now,
+        lastAccessAt: now,
+        lastAccessType: type
+      });
+    }
+  }
+
+  getTopKeys(limit = 20) {
+    const entries = Array.from(this._accessHistory.values())
+      .sort((a, b) => b.accessCount - a.accessCount)
+      .slice(0, limit);
+    return entries;
+  }
+
+  getTopUrls(limit = 20, pattern = null) {
+    const topKeys = this.getTopKeys(limit * 5);
+    const urls = [];
+
+    for (const entry of topKeys) {
+      const url = this._extractUrlFromKey(entry.key);
+      if (url) {
+        if (!pattern || new RegExp(pattern).test(url)) {
+          urls.push({
+            url,
+            method: entry.key.split(':')[0],
+            accessCount: entry.accessCount,
+            lastAccessAt: entry.lastAccessAt,
+            lastAccessType: entry.lastAccessType
+          });
+        }
+        if (urls.length >= limit) break;
+      }
+    }
+
+    return urls;
+  }
+
+  getAccessHistory(pattern = null, limit = 100) {
+    let entries = Array.from(this._accessHistory.values());
+
+    if (pattern) {
+      const regex = new RegExp(pattern);
+      entries = entries.filter(e => regex.test(e.key));
+    }
+
+    return entries
+      .sort((a, b) => b.accessCount - a.accessCount)
+      .slice(0, limit);
+  }
+
+  clearAccessHistory() {
+    const count = this._accessHistory.size;
+    this._accessHistory.clear();
+    return count;
   }
 
   _startCleanupInterval() {
